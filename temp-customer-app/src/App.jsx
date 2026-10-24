@@ -1,7 +1,7 @@
 import MyOrders from "./pages/MyOrders";
 import Auth from "./pages/Auth";
 import { supabase } from "./lib/supabase";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import {
   BrowserRouter,
   Routes,
@@ -1134,22 +1134,33 @@ const donationOptions = [
 
 
 function DonationPage() {
-  const [selectedDonation, setSelectedDonation] =
-    useState("chaara-day");
-
+  const [selectedDonation, setSelectedDonation] = useState("chaara-day");
   const [customAmount, setCustomAmount] = useState("501");
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
+  const [step, setStep] = useState(1);
+  const [paymentReference, setPaymentReference] = useState("");
+  const [paymentMode, setPaymentMode] = useState("UPI");
+  const [paymentCompleted, setPaymentCompleted] = useState(false);
+  const [receipt, setReceipt] = useState(null);
 
   const selectedOption =
-    donationOptions.find(
-      (option) => option.id === selectedDonation
-    ) || donationOptions[2];
+    donationOptions.find((option) => option.id === selectedDonation) ||
+    donationOptions[2];
 
   const donationAmount =
     selectedDonation === "custom"
       ? Math.max(0, Number(customAmount) || 0)
       : selectedOption.amount;
+
+  function continueToPayment() {
+    setMessage("");
+    if (!Number.isFinite(donationAmount) || donationAmount < 1) {
+      setMessage("Please enter a valid donation amount.");
+      return;
+    }
+    setStep(2);
+  }
 
   async function saveDonation() {
     if (!supabase) {
@@ -1162,6 +1173,13 @@ function DonationPage() {
       return;
     }
 
+   if (!paymentCompleted) {
+  setMessage("Please complete the payment before submitting your donation request.");
+  return;
+}
+
+const reference = null;
+
     setSaving(true);
     setMessage("");
 
@@ -1172,13 +1190,11 @@ function DonationPage() {
       } = await supabase.auth.getUser();
 
       if (authError) throw authError;
-
       if (!user) {
-        setMessage("Please sign in before making a donation.");
+        setMessage("Please sign in before submitting your donation.");
         return;
       }
 
-      // Confirm that the signed-in customer has a profile.
       const { data: profile, error: profileError } = await supabase
         .from("profiles")
         .select("profile_id")
@@ -1186,24 +1202,18 @@ function DonationPage() {
         .maybeSingle();
 
       if (profileError) throw profileError;
-
       if (!profile) {
-        throw new Error(
-          "Your customer profile was not found. Please contact support."
-        );
+        throw new Error("Your customer profile was not found. Please contact support.");
       }
 
-      // Keep the ID within 10 characters: SDV- plus 6 digits.
-      // Retry with a new ID if a duplicate already exists.
-      let saved = false;
+      let savedRecord = null;
       let lastError = null;
 
       for (let attempt = 0; attempt < 3; attempt++) {
-        const entryId =
-          "SDV-" +
-          Math.floor(100000 + Math.random() * 900000).toString();
+        const entryId = "SDV-" + Math.floor(100000 + Math.random() * 900000);
+        const receiptNumber = "PG-" + Date.now().toString().slice(-8);
 
-        const { error } = await supabase
+        const { data, error } = await supabase
           .from("seva_donations_visits")
           .insert({
             entry_id: entryId,
@@ -1213,251 +1223,370 @@ function DonationPage() {
             start_date: new Date().toISOString().slice(0, 10),
             group_size: 1,
             amount: donationAmount,
-            payment_mode: "Pending",
+            payment_mode: paymentMode,
+            receipt_number: receiptNumber,
             status: "Pending",
-          });
+            payment_reference: null,
+payment_status: "Pending Verification",
+          })
+          .select("entry_id, receipt_number, amount, purpose, start_date, payment_mode, payment_reference, payment_status")
+          .single();
 
         if (!error) {
-          saved = true;
+          savedRecord = data;
           break;
         }
 
         lastError = error;
-
-        // Retry only if the entry ID already exists.
-        if (error.code !== "23505") {
-          throw error;
-        }
+        if (error.code !== "23505") throw error;
       }
 
-      if (!saved) {
-        throw lastError || new Error("Could not save the donation.");
+      if (!savedRecord) {
+        throw lastError || new Error("Could not save the donation request.");
       }
 
+      setReceipt({
+        ...savedRecord,
+        donorEmail: user.email || "",
+        donorName: user.user_metadata?.full_name || user.user_metadata?.name || "",
+      });
+      setStep(3);
       setMessage(
-        `Your donation request of ₹${donationAmount.toLocaleString(
-          "en-IN"
-        )} has been saved. Its payment status is Pending. No payment has been taken. Please contact the Gaushala to arrange payment.`
+        "Your donation details have been submitted. Payment is pending verification; this acknowledgement is not confirmation that funds have been received."
       );
     } catch (error) {
       console.error("Donation save failed:", error);
-      setMessage(
-        `Could not save your donation: ${
-          error.message || "Unknown error"
-        }`
-      );
+      setMessage(`Could not save your donation: ${error.message || "Unknown error"}`);
     } finally {
       setSaving(false);
     }
   }
 
+  function startNewDonation() {
+    setStep(1);
+    setPaymentReference("");
+    setReceipt(null);
+    setMessage("");
+  }
+
   return (
     <>
+      <style>{`
+        @media print {
+          body * { visibility: hidden !important; }
+          #donation-receipt, #donation-receipt * { visibility: visible !important; }
+          #donation-receipt { position: absolute; left: 0; top: 0; width: 100%; margin: 0; box-shadow: none !important; }
+          .no-print { display: none !important; }
+        }
+      `}</style>
       <main className="min-h-screen bg-[#F8FBF2] text-[#24180F]">
         <section className="bg-gradient-to-r from-[#388C5B] via-[#246B46] to-[#174B35] px-5 py-8 text-white sm:px-10">
           <div className="mx-auto max-w-7xl">
             <p className="text-3xl font-bold sm:text-4xl">
-              Your Donation Makes a Difference
+              {step === 3 ? "Donation Acknowledgement" : "Your Donation Makes a Difference"}
             </p>
             <p className="mt-3 max-w-xl text-sm leading-6 text-white/85 sm:text-base">
-              Choose a donation option and save your donation request.
+              {step === 1
+                ? "Choose how you would like to support Pinjrapole Gaushala."
+                : step === 2
+                ? "Pay using the Gaushala QR code, then submit your transaction reference."
+                : "Keep this acknowledgement for your records until payment is verified."}
             </p>
           </div>
         </section>
 
-        <div className="border-b border-[#D1E5AB] bg-[#F8FBF2] px-5 py-4 sm:px-10">
+        <div className="no-print border-b border-[#D1E5AB] bg-[#F8FBF2] px-5 py-4 sm:px-10">
           <div className="mx-auto flex max-w-7xl items-center gap-3 text-xs sm:gap-6 sm:text-sm">
-            <div className="flex items-center gap-2 font-semibold text-[#388C5B]">
-              <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#388C5B] text-white">
-                1
-              </span>
-              <span>Choose a Donation</span>
-            </div>
-            <div className="h-px flex-1 bg-[#D1E5AB]" />
-            <div className="flex items-center gap-2 text-[#55705D]">
-              <span className="flex h-7 w-7 items-center justify-center rounded-full border border-[#D1E5AB] bg-white">
-                2
-              </span>
-              <span>Payment</span>
-            </div>
-            <div className="h-px flex-1 bg-[#D1E5AB]" />
-            <div className="flex items-center gap-2 text-[#55705D]">
-              <span className="flex h-7 w-7 items-center justify-center rounded-full border border-[#D1E5AB] bg-white">
-                3
-              </span>
-              <span>Complete</span>
-            </div>
+            {["Choose a Donation", "Payment", "Complete"].map((label, index) => {
+              const number = index + 1;
+              const active = step === number;
+              const completed = step > number;
+              return (
+                <Fragment key={label}>
+                  {index > 0 && <div className="h-px flex-1 bg-[#D1E5AB]" />}
+                  <div className={`flex items-center gap-2 ${active || completed ? "font-semibold text-[#388C5B]" : "text-[#55705D]"}`}>
+                    <span className={`flex h-7 w-7 items-center justify-center rounded-full ${active || completed ? "bg-[#388C5B] text-white" : "border border-[#D1E5AB] bg-white"}`}>
+                      {completed ? "✓" : number}
+                    </span>
+                    <span>{label}</span>
+                  </div>
+                </Fragment>
+              );
+            })}
           </div>
         </div>
 
-        <div className="mx-auto grid max-w-7xl gap-5 px-5 py-8 sm:px-10 lg:grid-cols-[minmax(0,1fr)_250px]">
-          <section className="rounded-2xl border border-[#D1E5AB] bg-white p-5 sm:p-6">
-            <div className="mb-5 flex items-center gap-3">
-              <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#E8F2D8] text-xl">
-                🙏
-              </span>
-              <div>
-                <h1 className="text-xl font-bold text-[#174B35]">
-                  Choose a Donation
-                </h1>
-                <p className="mt-1 text-xs text-[#55705D]">
-                  Select the type of donation you wish to make.
-                </p>
-              </div>
+        {step === 1 && (
+          <>
+            <div className="mx-auto grid max-w-7xl gap-5 px-5 py-8 sm:px-10 lg:grid-cols-[minmax(0,1fr)_250px]">
+              <section className="rounded-2xl border border-[#D1E5AB] bg-white p-5 sm:p-6">
+                <div className="mb-5 flex items-center gap-3">
+                  <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#E8F2D8] text-xl">🙏</span>
+                  <div>
+                    <h1 className="text-xl font-bold text-[#174B35]">Choose a Donation</h1>
+                    <p className="mt-1 text-xs text-[#55705D]">Select the type of donation you wish to make.</p>
+                  </div>
+                </div>
+
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {donationOptions.map((option) => {
+                    const isSelected = selectedDonation === option.id;
+                    return (
+                      <button
+                        key={option.id}
+                        type="button"
+                        onClick={() => { setSelectedDonation(option.id); setMessage(""); }}
+                        className={`relative min-h-[82px] rounded-xl border p-3 text-left transition ${isSelected ? "border-[#388C5B] bg-[#F0F7E8] ring-1 ring-[#388C5B]" : "border-[#D1E5AB] bg-white hover:border-[#388C5B]"}`}
+                        aria-pressed={isSelected}
+                      >
+                        {isSelected && <span className="absolute right-2 top-2 flex h-5 w-5 items-center justify-center rounded-full bg-[#388C5B] text-xs font-bold text-white">✓</span>}
+                        <p className="pr-6 text-[10px] font-bold tracking-wide text-[#388C5B]">{option.category}</p>
+                        <p className="mt-1 pr-3 text-xs text-[#4C3828]">{option.title}</p>
+                        <p className="mt-1 text-sm font-bold text-[#174B35]">
+                          {option.id === "custom" ? "Choose your amount" : `₹${option.amount.toLocaleString("en-IN")}${option.unit ? ` ${option.unit}` : ""}`}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {selectedDonation === "custom" && (
+                  <div className="mt-5 max-w-sm">
+                    <label htmlFor="custom-donation" className="mb-2 block text-sm font-semibold text-[#355C45]">Enter your donation amount (₹)</label>
+                    <input
+                      id="custom-donation"
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={customAmount}
+                      onChange={(event) => { setCustomAmount(event.target.value); setMessage(""); }}
+                      placeholder="Enter amount"
+                      className="w-full rounded-xl border border-[#C7DDB0] px-4 py-3 outline-none focus:border-[#388C5B]"
+                    />
+                  </div>
+                )}
+              </section>
+
+              <aside className="space-y-3">
+                <section className="rounded-2xl border border-[#D1E5AB] bg-white p-5">
+                  <h2 className="font-bold text-[#174B35]">Your Donation Summary</h2>
+                  <p className="mt-4 text-[10px] font-bold tracking-wide text-[#388C5B]">✳ {selectedOption.category}</p>
+                  <p className="mt-1 text-xs text-[#4C3828]">{selectedOption.title}</p>
+                  <div className="mt-4 flex justify-between border-t border-[#D1E5AB] pt-3 text-xs text-[#55705D]">
+                    <span>Donation Amount</span>
+                    <span className="font-semibold text-[#24180F]">₹{donationAmount.toLocaleString("en-IN")}</span>
+                  </div>
+                  <div className="mt-3 flex items-center justify-between border-t border-[#D1E5AB] pt-3">
+                    <span className="text-sm font-semibold">Total Donation</span>
+                    <span className="text-xl font-bold text-[#388C5B]">₹{donationAmount.toLocaleString("en-IN")}</span>
+                  </div>
+                </section>
+                <section className="rounded-2xl border border-[#D1E5AB] bg-[#F0F7E8] p-4">
+                  <h2 className="font-bold text-[#174B35]">Your Impact</h2>
+                  <ul className="mt-3 space-y-2 text-xs leading-5 text-[#55705D]">
+                    <li>✓ Supports food and care for cows.</li>
+                    <li>✓ Helps provide clean water and shelter.</li>
+                    <li>✓ Supports the shelter's day-to-day needs.</li>
+                  </ul>
+                </section>
+                <section className="rounded-2xl border border-[#D1E5AB] bg-[#E8F2D8] p-4 text-center">
+                  <p className="text-2xl">📞</p>
+                  <p className="mt-2 text-xs text-[#55705D]">Need help with your donation?</p>
+                  <a href="tel:+919829064734" className="mt-1 block font-bold text-[#174B35]">+91 9829064734</a>
+                  <p className="mt-1 text-[10px] text-[#55705D]">Daily: 6:00 AM – 8:00 PM</p>
+                </section>
+              </aside>
             </div>
-
-            <div className="grid gap-2 sm:grid-cols-2">
-              {donationOptions.map((option) => {
-                const isSelected = selectedDonation === option.id;
-
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedDonation(option.id);
-                      setMessage("");
-                    }}
-                    className={`relative min-h-[82px] rounded-xl border p-3 text-left transition ${
-                      isSelected
-                        ? "border-[#388C5B] bg-[#F0F7E8] ring-1 ring-[#388C5B]"
-                        : "border-[#D1E5AB] bg-white hover:border-[#388C5B]"
-                    }`}
-                    aria-pressed={isSelected}
-                  >
-                    {isSelected && (
-                      <span className="absolute right-2 top-2 flex h-5 w-5 items-center justify-center rounded-full bg-[#388C5B] text-xs font-bold text-white">
-                        ✓
-                      </span>
-                    )}
-
-                    <p className="pr-6 text-[10px] font-bold tracking-wide text-[#388C5B]">
-                      {option.category}
-                    </p>
-                    <p className="mt-1 pr-3 text-xs text-[#4C3828]">
-                      {option.title}
-                    </p>
-                    <p className="mt-1 text-sm font-bold text-[#174B35]">
-                      {option.id === "custom"
-                        ? "Choose your amount"
-                        : `₹${option.amount.toLocaleString("en-IN")}${
-                            option.unit ? ` ${option.unit}` : ""
-                          }`}
-                    </p>
-                  </button>
-                );
-              })}
-            </div>
-
-            {selectedDonation === "custom" && (
-              <div className="mt-5 max-w-sm">
-                <label
-                  htmlFor="custom-donation"
-                  className="mb-2 block text-sm font-semibold text-[#355C45]"
-                >
-                  Enter your donation amount (₹)
-                </label>
-                <input
-                  id="custom-donation"
-                  type="number"
-                  min="1"
-                  step="1"
-                  value={customAmount}
-                  onChange={(event) => {
-                    setCustomAmount(event.target.value);
-                    setMessage("");
-                  }}
-                  placeholder="Enter amount"
-                  className="w-full rounded-xl border border-[#C7DDB0] px-4 py-3 outline-none focus:border-[#388C5B]"
-                />
+            <section className="no-print mx-auto max-w-7xl px-5 pb-8 sm:px-10">
+              <div className="rounded-2xl border border-[#D1E5AB] bg-white p-4 sm:p-5">
+                <button type="button" disabled={donationAmount < 1} onClick={continueToPayment} className="w-full rounded-xl bg-[#388C5B] px-5 py-4 text-sm font-bold text-white transition hover:bg-[#174B35] disabled:cursor-not-allowed disabled:opacity-50">
+                  Continue to Payment — ₹{donationAmount.toLocaleString("en-IN")}
+                </button>
+                {message && <p role="status" className="mt-4 rounded-xl border border-[#D1E5AB] bg-[#F0F7E8] p-4 text-sm text-[#355C45]">{message}</p>}
               </div>
-            )}
+            </section>
+          </>
+        )}
+
+        {step === 2 && (
+          <section className="mx-auto grid max-w-6xl gap-6 px-5 py-8 lg:grid-cols-2">
+            <div className="rounded-2xl border border-[#D1E5AB] bg-white p-5 sm:p-7">
+              <h1 className="text-2xl font-bold text-[#174B35]">Pay the Gaushala</h1>
+              <p className="mt-2 text-sm leading-6 text-[#55705D]">Scan the official QR code with your UPI app. Pay the exact amount below, then enter the UTR/transaction reference from your payment app.</p>
+              <div className="mt-5 rounded-2xl border border-[#D1E5AB] bg-[#F8FBF2] p-4 text-center">
+              
+
+{paymentMode === "UPI" && (
+  <div className="mx-auto w-fit rounded-2xl bg-white p-3 shadow-sm">
+    <p className="mb-3 text-sm font-semibold text-gray-600">
+      UPI QR
+    </p>
+    <img
+  src="/gaushala-upi-qr-cropped.png"
+  alt="Pinjrapole Gaushala UPI QR code"
+  className="h-36 w-36 rounded-lg object-contain"
+/>
+  </div>
+)}
+
+
+                
+{paymentMode === "UPI" && (
+  <p className="mt-3 text-xs text-[#55705D]">
+    Official Gaushala QR code
+  </p>
+)}
+              
+                <p className="mt-2 text-sm font-bold text-[#174B35]">Amount to pay: ₹{donationAmount.toLocaleString("en-IN")}</p>
+              </div>
+              {paymentMode === "Bank transfer" && (
+              <div className="mt-4 rounded-xl bg-[#F0F7E8] p-4 text-sm text-[#355C45]">
+                <p className="font-bold">Bank details supplied for the Gaushala</p>
+                <p className="mt-2">Account name: Shri Pinjrapole Goshala</p>
+                <p>Bank: State Bank of India (SBI)</p>
+                <p>Branch: SMS Highway, Jaipur</p>
+                <p>IFSC: SBIN0031032</p>
+                <p className="mt-2 text-xs">Please verify these details with the Gaushala before transferring funds. Account number is not displayed here because it could not be read reliably from the supplied image.</p>
+              </div>
+              )}
+            </div>
+            
+
+            <div className="rounded-2xl border border-[#D1E5AB] bg-white p-5 sm:p-7">
+              <h2 className="text-xl font-bold text-[#174B35]">Submit Payment Details</h2>
+              <p className="mt-2 text-sm leading-6 text-[#55705D]">This website does not automatically verify UPI payments. Enter the reference after completing the transfer; the Gaushala must verify it.</p>
+              <div className="mt-5">
+                <label htmlFor="donation-payment-mode" className="mb-2 block text-sm font-semibold text-[#355C45]">Payment method</label>
+                <select id="donation-payment-mode" value={paymentMode} onChange={(event) => setPaymentMode(event.target.value)} className="w-full rounded-xl border border-[#C7DDB0] px-4 py-3 outline-none focus:border-[#388C5B]">
+                  <option value="UPI">UPI / QR</option>
+                  <option value="Bank transfer">Bank transfer</option>
+                </select>
+              </div>
+
+              
+{paymentMode === "Bank transfer" && (
+  <div className="mt-4 rounded-xl border border-[#D1E5AB] bg-[#F0F7E8] p-4 text-sm text-[#355C45]">
+    <h3 className="font-bold text-base">
+      Gaushala Bank Account Details
+    </h3>
+    <p className="mt-2">
+      <strong>Account name:</strong> Shri Pinjrapole Goshala
+    </p>
+    <p>
+      <strong>Bank:</strong> State Bank of India (SBI)
+    </p>
+    <p>
+      <strong>Branch:</strong> SMS Highway, Jaipur
+    </p>
+    <p>
+      <strong>IFSC:</strong> SBIN0031032
+    </p>
+    <p className="mt-3 text-xs">
+      Please confirm the account number with the Gaushala before transferring funds.
+    </p>
+  </div>
+)}
+
+      
+{step === 2 && (
+  <div className="mt-4">
+    {!paymentCompleted ? (
+      <>
+        <p className="mb-3 text-sm text-[#355C45]">
+          Scan the official Gaushala QR code using your UPI app and complete your payment.
+        </p>
+        <button
+          type="button"
+          onClick={() => setPaymentCompleted(true)}
+          className="w-full rounded-xl bg-[#388C5B] px-5 py-3 font-semibold text-white hover:bg-[#2D754A]"
+        >
+          I Have Completed the Payment
+        </button>
+      </>
+    ) : (
+      <div>
+        <label
+          htmlFor="donation-utr"
+          className="mb-2 block text-sm font-semibold text-[#355C45]"
+        >
+          UPI Transaction ID / UTR *
+        </label>
+        <input
+          id="donation-utr"
+          type="text"
+          value={paymentReference}
+          onChange={(event) => setPaymentReference(event.target.value)}
+          required
+          maxLength={120}
+          placeholder="Enter the UTR from your payment app"
+          className="w-full rounded-xl border border-[#C7DDB8] px-4 py-3 outline-none focus:border-[#388C5B]"
+        />
+      </div>
+    )}
+  </div>
+)}
+
+              <div className="mt-5 rounded-xl border border-[#D1E5AB] p-4">
+                <div className="flex justify-between text-sm text-[#55705D]"><span>Donation purpose</span><span className="max-w-[60%] text-right font-semibold text-[#174B35]">{selectedOption.title}</span></div>
+                <div className="mt-3 flex justify-between border-t border-[#D1E5AB] pt-3 text-sm"><span>Total amount</span><span className="font-bold text-[#174B35]">₹{donationAmount.toLocaleString("en-IN")}</span></div>
+              </div>
+              <div className="no-print mt-6 flex flex-wrap gap-3">
+                <button type="button" onClick={() => {
+  setStep(1);
+  setPaymentCompleted(false);
+  setPaymentReference("");
+  setMessage("");
+}} disabled={saving} className="rounded-xl border border-[#388C5B] px-5 py-3 font-semibold text-[#174B35] hover:bg-[#F0F7E8]">Back</button>
+                <button type="button" onClick={saveDonation} disabled={
+  saving ||
+  !paymentCompleted ||
+  !paymentReference.trim()
+} className="flex-1 rounded-xl bg-[#388C5B] px-5 py-3 font-bold text-white hover:bg-[#174B35] disabled:cursor-not-allowed disabled:opacity-50">{saving ? "Submitting..." : "Submit for Verification"}</button>
+              </div>
+              {message && <p role="status" className="mt-4 break-words rounded-xl border border-[#D1E5AB] bg-[#F0F7E8] p-4 text-sm leading-6 text-[#355C45]">{message}</p>}
+            </div>
           </section>
+        )}
 
-          <aside className="space-y-3">
-            <section className="rounded-2xl border border-[#D1E5AB] bg-white p-5">
-              <h2 className="font-bold text-[#174B35]">
-                Your Donation Summary
-              </h2>
-              <p className="mt-4 text-[10px] font-bold tracking-wide text-[#388C5B]">
-                ✳ {selectedOption.category}
-              </p>
-              <p className="mt-1 text-xs text-[#4C3828]">
-                {selectedOption.title}
-              </p>
-              <div className="mt-4 flex justify-between border-t border-[#D1E5AB] pt-3 text-xs text-[#55705D]">
-                <span>Donation Amount</span>
-                <span className="font-semibold text-[#24180F]">
-                  ₹{donationAmount.toLocaleString("en-IN")}
-                </span>
+        {step === 3 && receipt && (
+          <section className="mx-auto max-w-3xl px-5 py-8">
+            <article id="donation-receipt" className="rounded-2xl border-2 border-[#D1E5AB] bg-white p-6 shadow-sm sm:p-10">
+              <div className="border-b-2 border-[#D1E5AB] pb-5 text-center">
+                <p className="text-3xl">🐄</p>
+                <h1 className="mt-2 text-2xl font-bold uppercase tracking-wide text-[#174B35]">Shri Pinjrapole Goshala</h1>
+                <p className="mt-1 text-sm text-[#55705D]">Jaipur, Rajasthan, India</p>
+                <p className="mt-4 inline-block rounded-full bg-[#FFF4D6] px-4 py-2 text-sm font-bold text-[#8A5A00]">DONATION ACKNOWLEDGEMENT</p>
               </div>
-              <div className="mt-3 flex items-center justify-between border-t border-[#D1E5AB] pt-3">
-                <span className="text-sm font-semibold">
-                  Total Donation
-                </span>
-                <span className="text-xl font-bold text-[#388C5B]">
-                  ₹{donationAmount.toLocaleString("en-IN")}
-                </span>
+              <div className="mt-6 grid gap-4 sm:grid-cols-2">
+                <div><p className="text-xs uppercase tracking-wide text-[#55705D]">Acknowledgement No.</p><p className="mt-1 font-bold text-[#174B35]">{receipt.receipt_number || receipt.entry_id}</p></div>
+                <div><p className="text-xs uppercase tracking-wide text-[#55705D]">Date</p><p className="mt-1 font-semibold text-[#174B35]">{receipt.start_date}</p></div>
+                <div><p className="text-xs uppercase tracking-wide text-[#55705D]">Donor account</p><p className="mt-1 break-all font-semibold text-[#174B35]">{receipt.donorName || receipt.donorEmail || "Signed-in donor"}</p></div>
+                <div><p className="text-xs uppercase tracking-wide text-[#55705D]">Donation request ID</p><p className="mt-1 font-semibold text-[#174B35]">{receipt.entry_id}</p></div>
               </div>
-            </section>
-
-            <section className="rounded-2xl border border-[#D1E5AB] bg-[#F0F7E8] p-4">
-              <h2 className="font-bold text-[#174B35]">Your Impact</h2>
-              <ul className="mt-3 space-y-2 text-xs leading-5 text-[#55705D]">
-                <li>✓ Supports food and care for cows.</li>
-                <li>✓ Helps provide clean water and shelter.</li>
-                <li>✓ Supports the shelter's day-to-day needs.</li>
-              </ul>
-            </section>
-
-            <section className="rounded-2xl border border-[#D1E5AB] bg-[#E8F2D8] p-4 text-center">
-              <p className="text-2xl">📞</p>
-              <p className="mt-2 text-xs text-[#55705D]">
-                Need help with your donation?
-              </p>
-              <a
-                href="tel:+919829064734"
-                className="mt-1 block font-bold text-[#174B35]"
-              >
-                +91 9829064734
-              </a>
-              <p className="mt-1 text-[10px] text-[#55705D]">
-                Daily: 6:00 AM – 8:00 PM
-              </p>
-            </section>
-          </aside>
-        </div>
-
-        <section className="mx-auto max-w-7xl px-5 pb-8 sm:px-10">
-          <div className="rounded-2xl border border-[#D1E5AB] bg-white p-4 sm:p-5">
-            <button
-              type="button"
-              disabled={saving || donationAmount < 1}
-              onClick={saveDonation}
-              className="w-full rounded-xl bg-[#388C5B] px-5 py-4 text-sm font-bold text-white transition hover:bg-[#174B35] disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {saving
-                ? "Saving Donation..."
-                : `Save Donation Request — ₹${donationAmount.toLocaleString("en-IN")}`}
-            </button>
-
-            <div className="mt-3 flex flex-wrap justify-center gap-x-5 gap-y-2 text-[10px] text-[#55705D]">
-              <span>🔒 Donation request</span>
-              <span>♥ Supporting cow care</span>
+              <div className="mt-6 overflow-hidden rounded-xl border border-[#D1E5AB]">
+                <div className="grid grid-cols-[1fr_auto] gap-3 bg-[#F0F7E8] p-4 text-sm font-bold text-[#174B35]"><span>Donation purpose</span><span>Amount</span></div>
+                <div className="grid grid-cols-[1fr_auto] gap-3 p-4 text-sm text-[#355C45]"><span>{receipt.purpose}</span><span className="font-bold">₹{Number(receipt.amount).toLocaleString("en-IN")}</span></div>
+                <div className="grid grid-cols-[1fr_auto] gap-3 border-t border-[#D1E5AB] p-4 text-sm"><span className="font-bold text-[#174B35]">Total donation</span><span className="text-lg font-bold text-[#388C5B]">₹{Number(receipt.amount).toLocaleString("en-IN")}</span></div>
+              </div>
+              <div className="mt-5 space-y-2 text-sm text-[#355C45]">
+                <p><span className="font-semibold">Payment method:</span> {receipt.payment_mode}</p>
+                
+                <p><span className="font-semibold">Verification status:</span> {receipt.payment_status}</p>
+              </div>
+              <div className="mt-6 rounded-xl border border-[#E7C979] bg-[#FFF9E9] p-4 text-sm leading-6 text-[#6B5017]">
+                This document confirms submission of donation details only. It is not proof that funds have been received. The donation will be treated as paid only after the Gaushala verifies the transaction. This acknowledgement is not a tax-deduction certificate.
+              </div>
+              <div className="mt-8 border-t border-[#D1E5AB] pt-4 text-center text-xs text-[#55705D]">
+                Thank you for supporting cow care at Shri Pinjrapole Goshala.
+              </div>
+            </article>
+            <div className="no-print mt-5 flex flex-wrap justify-center gap-3">
+              <button type="button" onClick={() => window.print()} className="rounded-xl bg-[#388C5B] px-6 py-3 font-bold text-white hover:bg-[#174B35]">Print / Save as PDF</button>
+              <button type="button" onClick={startNewDonation} className="rounded-xl border border-[#388C5B] px-6 py-3 font-semibold text-[#174B35] hover:bg-[#F0F7E8]">Make Another Donation</button>
             </div>
-
-            {message && (
-              <p
-                role="status"
-                className="mt-4 break-words rounded-xl border border-[#D1E5AB] bg-[#F0F7E8] p-4 text-sm leading-6 text-[#355C45]"
-              >
-                {message}
-              </p>
-            )}
-          </div>
-        </section>
+          </section>
+        )}
       </main>
-
       <Footer />
     </>
   );

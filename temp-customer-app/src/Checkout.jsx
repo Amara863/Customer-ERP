@@ -5,7 +5,6 @@ import { supabase } from "./lib/supabase";
 export default function Checkout() {
   const location = useLocation();
   const navigate = useNavigate();
-
   const cart = location.state?.cart || [];
 
   const [form, setForm] = useState({
@@ -17,10 +16,13 @@ export default function Checkout() {
     payment: "COD",
   });
 
+  const [onlineMethod, setOnlineMethod] = useState("UPI");
+  const [paymentReference, setPaymentReference] = useState("");
   const [orderPlaced, setOrderPlaced] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [orderId, setOrderId] = useState("");
+  const [orderDate, setOrderDate] = useState("");
 
   const total = cart.reduce(
     (sum, item) =>
@@ -30,7 +32,6 @@ export default function Checkout() {
 
   function handleChange(event) {
     const { name, value } = event.target;
-
     setForm((previousForm) => ({
       ...previousForm,
       [name]: value,
@@ -49,19 +50,18 @@ export default function Checkout() {
     }
 
     if (cart.length === 0) {
-      alert("Your cart is empty. Please add products first.");
+      setErrorMessage("Your cart is empty. Please add products first.");
       navigate("/products");
       return;
     }
 
-    if (form.payment === "Online") {
+    if (form.payment === "Online" && !paymentReference.trim()) {
       setErrorMessage(
-        "Online payment is not connected yet. Please select Cash on Delivery."
+        "Please enter the UPI transaction reference / UTR after making your payment."
       );
       return;
     }
 
-    // Every cart item must have a real variant ID from Supabase.
     const orderItems = cart.map((item) => ({
       variant_id: item.variantId || item.variant_id,
       quantity: Number(item.quantity),
@@ -85,11 +85,9 @@ export default function Checkout() {
     }
 
     setLoading(true);
-
     let createdOrderId = null;
 
     try {
-      // 1. Get the currently signed-in customer.
       const {
         data: { user },
         error: authError,
@@ -110,31 +108,31 @@ export default function Checkout() {
         `PIN: ${form.pincode.trim()}`,
       ].join(", ");
 
-      
-    // 2. Generate a unique order ID (maximum 10 characters).
-    createdOrderId = `O${Date.now().toString().slice(-9)}`;
+      const createdAt = new Date();
+      const orderDateValue = createdAt.toISOString().slice(0, 10);
+      createdOrderId = `O${Date.now().toString().slice(-9)}`;
 
+      const isCOD = form.payment === "COD";
+      const paymentMode = isCOD ? "COD" : onlineMethod;
+      const paymentStatus = isCOD ? "Pending" : "Pending Verification";
 
-      // 3. Save the main order in public.orders.
-      const { error: orderError } = await supabase
-  .from("orders")
-  .insert({
-    order_id: createdOrderId,
-    profile_id: user.id,
-    order_date: new Date().toISOString().slice(0, 10),
-    order_type: "Product",
-    delivery_date: null,
-    slot_id: null,
-    driver_id: null,
-    delivery_address: deliveryAddress,
-    delivery_status: "Pending",
-    payment_mode: "COD",
-    amount_paid: 0,
-  });
+      // Save the order. Online payments remain unverified until the Gaushala confirms receipt.
+      const { error: orderError } = await supabase.from("orders").insert({
+        order_id: createdOrderId,
+        profile_id: user.id,
+        order_date: orderDateValue,
+        order_type: "Product",
+        delivery_date: null,
+        slot_id: null,
+        driver_id: null,
+        delivery_address: deliveryAddress,
+        delivery_status: "Pending",
+        payment_mode: paymentMode,
+        amount_paid: 0,
+      });
 
       if (orderError) throw orderError;
 
-      // 4. Save each purchased product in public.order_items.
       const itemsToInsert = orderItems.map((item) => ({
         order_id: createdOrderId,
         variant_id: item.variant_id,
@@ -147,33 +145,33 @@ export default function Checkout() {
         .insert(itemsToInsert);
 
       if (itemsError) {
-        // Avoid leaving an order without its products.
-        await supabase
-          .from("orders")
-          .delete()
-          .eq("order_id", createdOrderId);
-
+        await supabase.from("orders").delete().eq("order_id", createdOrderId);
         throw itemsError;
       }
 
-      // 5. Clear this customer's saved cart after both inserts succeed.
       const { error: clearCartError } = await supabase
         .from("cart_items")
         .delete()
         .eq("profile_id", user.id);
 
       if (clearCartError) {
-        console.error("Order saved, but database cart cleanup failed:", clearCartError);
+        console.error(
+          "Order saved, but database cart cleanup failed:",
+          clearCartError
+        );
       }
 
-      // Clear the browser's saved cart as well.
-      localStorage.setItem("gaushala_cart", "[]");
+      try {
+        localStorage.setItem("gaushala_cart", "[]");
+      } catch (storageError) {
+        console.warn("Could not clear local cart:", storageError);
+      }
 
       setOrderId(createdOrderId);
+      setOrderDate(orderDateValue);
       setOrderPlaced(true);
     } catch (error) {
       console.error("Order creation failed:", error);
-
       setErrorMessage(
         error?.message ||
           "Unable to save your order. Please check your Supabase tables and try again."
@@ -184,43 +182,164 @@ export default function Checkout() {
   }
 
   if (orderPlaced) {
+    const isOnlineOrder = form.payment === "Online";
+
     return (
-      <main className="min-h-screen bg-[#E8F2D8] p-6">
-        <div className="mx-auto mt-16 max-w-xl rounded-2xl bg-white p-8 text-center shadow">
-          <h1 className="text-3xl font-bold text-[#174B35]">
-            Order Confirmed!
-          </h1>
+      <main className="min-h-screen bg-[#E8F2D8] px-4 py-8">
+        <style>
+          {`
+            @media print {
+              body * { visibility: hidden !important; }
+              #customer-invoice, #customer-invoice * { visibility: visible !important; }
+              #customer-invoice {
+                position: absolute !important;
+                left: 0 !important;
+                top: 0 !important;
+                width: 100% !important;
+                max-width: none !important;
+                margin: 0 !important;
+                box-shadow: none !important;
+              }
+              .no-print { display: none !important; }
+            }
+          `}
+        </style>
 
-          <p className="mt-4 text-[#388C5B]">
-            Thank you, {form.name}. Your order has been saved successfully.
+        <article
+          id="customer-invoice"
+          className="mx-auto max-w-3xl rounded-2xl border border-[#D1E5AB] bg-white p-6 shadow-sm sm:p-8"
+        >
+          <div className="border-b border-[#D1E5AB] pb-5 text-center">
+            <h1 className="text-2xl font-bold uppercase tracking-wide text-[#174B35]">
+              Shri Pinjrapole Goshala
+            </h1>
+            <p className="mt-1 text-sm text-[#55705D]">
+              Jaipur, Rajasthan, India
+            </p>
+            <p className="mt-4 inline-block rounded-full bg-[#E8F2D8] px-4 py-2 text-sm font-bold text-[#174B35]">
+              ORDER INVOICE
+            </p>
+          </div>
+
+          <div className="grid gap-4 py-5 text-sm sm:grid-cols-2">
+            <div>
+              <p className="text-xs uppercase tracking-wide text-[#55705D]">
+                Order ID
+              </p>
+              <p className="mt-1 font-bold text-[#174B35]">{orderId}</p>
+            </div>
+            <div>
+              <p className="text-xs uppercase tracking-wide text-[#55705D]">
+                Order date
+              </p>
+              <p className="mt-1 font-bold text-[#174B35]">{orderDate}</p>
+            </div>
+            <div>
+              <p className="text-xs uppercase tracking-wide text-[#55705D]">
+                Customer
+              </p>
+              <p className="mt-1 font-semibold text-[#174B35]">{form.name}</p>
+              <p className="text-[#355C45]">{form.phone}</p>
+            </div>
+            <div>
+              <p className="text-xs uppercase tracking-wide text-[#55705D]">
+                Delivery address
+              </p>
+              <p className="mt-1 text-[#174B35]">
+                {form.address}, {form.city}, {form.pincode}
+              </p>
+            </div>
+          </div>
+
+          <div className="overflow-hidden rounded-xl border border-[#D1E5AB]">
+            <div className="grid grid-cols-[1fr_auto] gap-3 bg-[#F0F7E8] p-3 text-sm font-bold text-[#174B35]">
+              <span>Product</span>
+              <span className="text-right">Amount</span>
+            </div>
+            {cart.map((item, index) => (
+              <div
+                key={item.variantId || item.variant_id || item.id || index}
+                className="grid grid-cols-[1fr_auto] gap-3 border-t border-[#D1E5AB] p-3 text-sm text-[#355C45]"
+              >
+                <div>
+                  <p className="font-semibold text-[#174B35]">{item.name}</p>
+                  <p>
+                    ₹{Number(item.price || 0).toFixed(2)} ×{" "}
+                    {Number(item.quantity || 0)}
+                  </p>
+                </div>
+                <p className="text-right font-semibold text-[#174B35]">
+                  ₹
+                  {(
+                    Number(item.price || 0) * Number(item.quantity || 0)
+                  ).toFixed(2)}
+                </p>
+              </div>
+            ))}
+            <div className="flex justify-between border-t border-[#D1E5AB] bg-[#F8FBF2] p-4 font-bold text-[#174B35]">
+              <span>Total</span>
+              <span>₹{total.toFixed(2)}</span>
+            </div>
+          </div>
+
+          <div className="mt-5 space-y-2 text-sm text-[#355C45]">
+            <p>
+              <strong className="text-[#174B35]">Payment method:</strong>{" "}
+              {form.payment === "COD"
+                ? "Cash on Delivery"
+                : onlineMethod === "UPI"
+                  ? "UPI / QR"
+                  : "Bank transfer"}
+            </p>
+            {isOnlineOrder && (
+              <p className="break-words">
+                <strong className="text-[#174B35]">
+                  Transaction reference:
+                </strong>{" "}
+                {paymentReference.trim()}
+              </p>
+            )}
+            <p>
+              <strong className="text-[#174B35]">Payment status:</strong>{" "}
+              {isOnlineOrder ? "Pending Verification" : "Pay on Delivery"}
+            </p>
+            <p>
+              <strong className="text-[#174B35]">Order status:</strong> Pending
+            </p>
+          </div>
+
+          <div className="mt-5 rounded-lg border border-[#D1E5AB] bg-[#F8FBF2] p-4 text-sm leading-6 text-[#355C45]">
+            {isOnlineOrder
+              ? "This invoice confirms that your order details were submitted. Online payment has not been verified automatically. The order will be treated as paid only after the Gaushala confirms receipt of the funds."
+              : "This invoice confirms your order details. Payment is due in cash on delivery."}
+          </div>
+
+          <p className="mt-5 border-t border-[#D1E5AB] pt-4 text-center text-xs text-[#55705D]">
+            Thank you for supporting Shri Pinjrapole Goshala.
           </p>
+        </article>
 
-          <p className="mt-3 font-semibold text-[#174B35]">
-            Order ID: {orderId}
-          </p>
-
-          <p className="mt-3 font-semibold text-[#174B35]">
-            Total: ₹{total.toFixed(2)}
-          </p>
-
-          <p className="mt-2 text-sm text-gray-600">
-            Payment method: Cash on Delivery
-          </p>
-
+        <div className="no-print mx-auto mt-5 flex max-w-3xl flex-wrap justify-center gap-3">
           <button
             type="button"
-            onClick={() => window.location.assign("/")}
-            className="mt-6 rounded-xl bg-[#388C5B] px-6 py-3 font-semibold text-white hover:bg-[#174B35]"
+            onClick={() => window.print()}
+            className="rounded-xl bg-[#388C5B] px-6 py-3 font-semibold text-white hover:bg-[#174B35]"
           >
-            Back to Home
+            Print / Save Invoice as PDF
           </button>
-
           <button
             type="button"
-            onClick={() => window.location.assign("/my-orders")}
-            className="ml-3 mt-6 rounded-xl border border-[#388C5B] px-6 py-3 font-semibold text-[#174B35] hover:bg-[#E8F2D8]"
+            onClick={() => navigate("/my-orders")}
+            className="rounded-xl border border-[#388C5B] px-6 py-3 font-semibold text-[#174B35] hover:bg-white"
           >
             View My Orders
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate("/")}
+            className="rounded-xl border border-[#388C5B] px-6 py-3 font-semibold text-[#174B35] hover:bg-white"
+          >
+            Back to Home
           </button>
         </div>
       </main>
@@ -317,7 +436,7 @@ export default function Checkout() {
               Cash on Delivery
             </label>
 
-            <label className="flex items-center gap-3 rounded-lg border p-3 opacity-60">
+            <label className="flex items-center gap-3 rounded-lg border p-3">
               <input
                 type="radio"
                 name="payment"
@@ -325,8 +444,84 @@ export default function Checkout() {
                 checked={form.payment === "Online"}
                 onChange={handleChange}
               />
-              Online Payment (coming soon)
+              Online Payment
             </label>
+
+            {form.payment === "Online" && (
+              <div className="space-y-4 rounded-xl border border-[#D1E5AB] bg-[#F8FBF2] p-4">
+                <label className="block font-semibold text-[#174B35]">
+                  Payment method
+                  <select
+                    value={onlineMethod}
+                    onChange={(event) => setOnlineMethod(event.target.value)}
+                    className="mt-2 w-full rounded-lg border border-[#C7DDB8] bg-white p-3"
+                  >
+                    <option value="UPI">UPI / QR</option>
+                    <option value="Bank transfer">Bank transfer</option>
+                  </select>
+                </label>
+
+                {onlineMethod === "UPI" ? (
+                  <div className="text-center">
+                    <p className="mb-3 text-sm text-[#355C45]">
+                      Scan the Gaushala QR code using your UPI app and pay ₹
+                      {total.toFixed(2)}.
+                    </p>
+                    <img
+                      src="/gaushala-upi-qr-cropped.png"
+                      alt="Gaushala UPI QR code"
+                      className="mx-auto h-48 w-48 rounded-lg bg-white object-contain p-2"
+                    />
+                    <p className="mt-2 text-xs text-[#55705D]">
+                      Verify the recipient details in your UPI app before paying.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="rounded-lg bg-[#E8F2D8] p-4 text-sm text-[#174B35]">
+                    <h3 className="mb-2 font-bold">
+                      Gaushala Bank Account Details
+                    </h3>
+                    <p>
+                      <strong>Account name:</strong> Shri Pinjrapole Goshala
+                    </p>
+                    <p>
+                      <strong>Bank:</strong> State Bank of India (SBI)
+                    </p>
+                    <p>
+                      <strong>Branch:</strong> SMS Highway, Jaipur
+                    </p>
+                    <p>
+                      <strong>IFSC:</strong> SBIN0031032
+                    </p>
+                    <p className="mt-2">
+                      Confirm the account number directly with the Gaushala
+                      before transferring funds.
+                    </p>
+                  </div>
+                )}
+
+                <label className="block font-semibold text-[#174B35]">
+                  UPI transaction ID / UTR
+                  <input
+                    type="text"
+                    value={paymentReference}
+                    onChange={(event) =>
+                      setPaymentReference(event.target.value)
+                    }
+                    required
+                    maxLength={120}
+                    placeholder="Enter the reference from your payment app"
+                    className="mt-2 w-full rounded-lg border border-[#C7DDB8] bg-white p-3 font-normal"
+                  />
+                </label>
+
+                <p className="text-sm leading-5 text-[#355C45]">
+                  Online payments are not automatically verified. Your order
+                  will remain pending verification until the Gaushala confirms
+                  receipt of the funds.
+                </p>
+              </div>
+            )}
 
             {errorMessage && (
               <div
@@ -368,11 +563,10 @@ export default function Checkout() {
                       ₹{item.price} × {item.quantity}
                     </p>
                   </div>
-
                   <p>
                     ₹
                     {(
-                      Number(item.price) * Number(item.quantity)
+                      Number(item.price || 0) * Number(item.quantity || 0)
                     ).toFixed(2)}
                   </p>
                 </div>
