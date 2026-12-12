@@ -10,6 +10,9 @@ const BACKGROUND = "#F8FBF2";
 const BORDER = "#D1E5AB";
 const MUTED = "#55705D";
 
+const DEMO_EMAIL = "hod.demo@pinjrapole-demo.com";
+const DEMO_PASSWORD = "PjHOD!Demo#82Farm";
+
 export default function Auth() {
   const navigate = useNavigate();
 
@@ -20,6 +23,13 @@ export default function Auth() {
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+
+  function fillDemoCredentials() {
+    setEmail(DEMO_EMAIL);
+    setPassword(DEMO_PASSWORD);
+    setMessage("Demo credentials filled. Click Sign In to continue.");
+    setError("");
+  }
 
   async function handleSubmit(event) {
     event.preventDefault();
@@ -112,7 +122,8 @@ export default function Auth() {
           </p>
         </div>
 
-        <div className="mb-6 grid grid-cols-2 rounded-xl p-1"
+        <div
+          className="mb-6 grid grid-cols-2 rounded-xl p-1"
           style={{ backgroundColor: LIGHT_GREEN }}
         >
           <button
@@ -147,6 +158,46 @@ export default function Auth() {
             Sign Up
           </button>
         </div>
+
+        {mode === "login" && (
+          <div
+            className="mb-6 rounded-xl border p-4"
+            style={{
+              backgroundColor: BACKGROUND,
+              borderColor: BORDER,
+            }}
+          >
+            <h2
+              className="font-bold"
+              style={{ color: DARK_GREEN }}
+            >
+              HOD Demo Login
+            </h2>
+
+            <p className="mt-1 text-sm" style={{ color: MUTED }}>
+              Use the demo account to explore the Pinjrapole Customer App.
+            </p>
+
+            <div className="mt-3 space-y-2 text-sm">
+              <p style={{ color: DARK_GREEN }}>
+                <strong>Email:</strong> {DEMO_EMAIL}
+              </p>
+
+              <p style={{ color: DARK_GREEN }}>
+                <strong>Password:</strong> {DEMO_PASSWORD}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={fillDemoCredentials}
+              className="mt-4 w-full rounded-lg px-4 py-2.5 font-semibold text-white"
+              style={{ backgroundColor: GREEN }}
+            >
+              Use Demo Credentials
+            </button>
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           {mode === "signup" && (
@@ -233,7 +284,10 @@ export default function Auth() {
             <p
               role="status"
               className="rounded-xl p-3 text-sm"
-              style={{ backgroundColor: LIGHT_GREEN, color: DARK_GREEN }}
+              style={{
+                backgroundColor: LIGHT_GREEN,
+                color: DARK_GREEN,
+              }}
             >
               {message}
             </p>
